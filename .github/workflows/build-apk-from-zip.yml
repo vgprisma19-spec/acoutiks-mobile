@@ -120,17 +120,24 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Android SDK
+      - name: Set up Android SDK command-line tools
         uses: android-actions/setup-android@v4.0.4
         with:
-          packages: |
-            platform-tools
-            platforms;android-34
-            platforms;android-35
-            platforms;android-36
-            build-tools;34.0.0
-            build-tools;35.0.0
-            build-tools;36.0.0
+          cmdline-tools-version: 15859902
+          accept-android-sdk-licenses: false
+
+      - name: Accept SDK licenses and install Android packages
+        shell: bash
+        run: |
+          yes | sdkmanager --licenses >/dev/null
+          sdkmanager \
+            "platform-tools" \
+            "platforms;android-34" \
+            "platforms;android-35" \
+            "platforms;android-36" \
+            "build-tools;34.0.0" \
+            "build-tools;35.0.0" \
+            "build-tools;36.0.0"
 
       - name: Safely extract ZIP and locate the Android project
         id: extract
