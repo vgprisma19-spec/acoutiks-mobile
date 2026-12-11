@@ -58,7 +58,7 @@ jobs:
               sys.exit(1)
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              out.write(f"zip_path={zip_files[0]}\\n")
+              out.write(f"zip_path={zip_files[0]}\n")
 
           print(f"Project archive: {zip_files[0]}")
           PY
@@ -103,7 +103,7 @@ jobs:
           try:
               with zipfile.ZipFile(archive) as zf:
                   for item in zf.infolist():
-                      normalized = item.filename.replace("\\\\", "/")
+                      normalized = item.filename.replace("\\", "/")
                       relative = PurePosixPath(normalized)
 
                       if relative.is_absolute() or ".." in relative.parts:
@@ -131,14 +131,17 @@ jobs:
 
           wrappers = [
               path for path in destination.rglob("gradlew")
-              if path.is_file() and (path.parent / "gradle" / "wrapper" / "gradle-wrapper.properties").is_file()
+              if path.is_file()
+              and (path.parent / "gradle" / "wrapper" / "gradle-wrapper.properties").is_file()
+              and (path.parent / "gradle" / "wrapper" / "gradle-wrapper.jar").is_file()
           ]
 
           if len(wrappers) != 1:
               print(
                   "The ZIP must contain exactly one Android/Gradle project with "
-                  "gradlew and gradle/wrapper/gradle-wrapper.properties. "
-                  f"Found {len(wrappers)} Gradle wrappers.",
+                  "gradlew, gradle/wrapper/gradle-wrapper.properties, and "
+                  "gradle/wrapper/gradle-wrapper.jar. "
+                  f"Found {len(wrappers)} complete Gradle wrappers.",
                   file=sys.stderr,
               )
               sys.exit(1)
@@ -151,7 +154,7 @@ jobs:
               sys.exit(1)
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              out.write(f"project_dir={project_dir}\\n")
+              out.write(f"project_dir={project_dir}\n")
 
           print(f"Android project root: {project_dir}")
           PY
