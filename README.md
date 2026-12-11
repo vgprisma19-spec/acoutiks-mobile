@@ -28,5 +28,5 @@ O workflow procura o projeto mesmo quando ele está dentro de uma pasta no ZIP.
 
 - Envie apenas um ZIP por commit/push.
 - O workflow gera uma **build debug** (`assembleDebug`), adequada para teste e instalação manual. Uma versão de publicação exige configuração de assinatura release.
-- O limite normal de um arquivo enviado ao GitHub é 100 MB. Para ZIPs maiores, será necessário usar Git LFS ou hospedar o arquivo fora do repositório.
+- Pelo navegador/celular, o limite de envio de um arquivo ao repositório é 25 MiB. Pelo Git, o limite de um arquivo comum é 100 MiB; arquivos maiores exigem Git LFS. O workflow está configurado para baixar arquivos Git LFS.
 - O repositório ainda precisa receber o primeiro ZIP válido para que possamos testar uma compilação real.
