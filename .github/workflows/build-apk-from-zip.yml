@@ -236,6 +236,39 @@ jobs:
           chmod +x ./gradlew
           ./gradlew --no-daemon --console=plain --stacktrace testDebugUnitTest
 
+      - name: Diagnose failed unit tests
+        if: always()
+        shell: bash
+        env:
+          PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
+        run: |
+          python3 - "$PROJECT_DIR" <<'PY'
+          import sys
+          from pathlib import Path
+          project = Path(sys.argv[1])
+          reports = project / "app/build/test-results/testDebugUnitTest"
+          if reports.exists():
+              for report in sorted(reports.glob("*.xml")):
+                  text = report.read_text(encoding="utf-8", errors="replace")
+                  if 'failures="0"' not in text or 'errors="0"' not in text:
+                      print(f"===== TEST REPORT: {report.name} =====")
+                      print(text[:30000])
+          for rel, start, end in [
+              ("app/src/test/java/com/example/SampleZoneSelectorTest.kt", 78, 102),
+              ("app/src/test/java/com/example/PianoAudioEnginePolyphonyTest.kt", 1, 130),
+              ("app/src/main/java/com/example/audio/PianoAudioEngine.kt", 1, 1),
+          ]:
+              file = project / rel
+              if file.is_file():
+                  lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
+                  if start == end == 1:
+                      print(f"===== SOURCE PRESENT: {rel} ({len(lines)} lines) =====")
+                  else:
+                      print(f"===== SOURCE: {rel}:{start}-{end} =====")
+                      for index in range(start - 1, min(end, len(lines))):
+                          print(f"{index + 1}: {lines[index]}")
+          PY
+
       - name: Build debug APK
         shell: bash
         env:
