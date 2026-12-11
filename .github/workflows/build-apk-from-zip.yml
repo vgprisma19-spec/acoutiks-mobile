@@ -218,6 +218,23 @@ jobs:
           print(f"Android project root: {project_dir}")
           PY
 
+      - name: Show Kotlin source context for diagnostics
+        if: always()
+        shell: bash
+        env:
+          PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
+        run: |
+          if [ -n "$PROJECT_DIR" ] && [ -f "$PROJECT_DIR/app/src/main/java/com/example/importer/AkpArchiveManager.kt" ]; then
+            echo "===== AkpArchiveManager.kt lines 232-250 ====="
+            nl -ba "$PROJECT_DIR/app/src/main/java/com/example/importer/AkpArchiveManager.kt" | sed -n '232,250p'
+            echo "===== AkpArchiveManager.kt lines 420-438 ====="
+            nl -ba "$PROJECT_DIR/app/src/main/java/com/example/importer/AkpArchiveManager.kt" | sed -n '420,438p'
+            echo "===== AkpArchiveManager.kt lines 838-860 ====="
+            nl -ba "$PROJECT_DIR/app/src/main/java/com/example/importer/AkpArchiveManager.kt" | sed -n '838,860p'
+          else
+            echo "AkpArchiveManager.kt not found at expected path."
+          fi
+
       - name: Build debug APK
         shell: bash
         env:
