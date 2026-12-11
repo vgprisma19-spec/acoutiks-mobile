@@ -61,6 +61,23 @@ def patch_project(project: Path) -> None:
     text = "".join(lines)
     source.write_text(text, encoding="utf-8")
 
+    # Print the exact archive-reading call sites in CI so compile failures can be
+    # fixed against the real extracted source instead of guessed line numbers.
+    print("=== AKP ARCHIVE MANAGER ZIP READ CALL SITES ===")
+    source_lines = text.splitlines()
+    shown = set()
+    for line_number, line in enumerate(source_lines, start=1):
+        if "readBytesLimited(" in line or "ZipInputStream" in line:
+            first = max(1, line_number - 3)
+            last = min(len(source_lines), line_number + 3)
+            if any(number in shown for number in range(first, last + 1)):
+                continue
+            print(f"--- Kotlin lines {first}-{last} ---")
+            for number in range(first, last + 1):
+                print(f"{number}: {source_lines[number - 1]}")
+                shown.add(number)
+    print("=== END ZIP READ CALL SITES ===")
+
     gradle = project / "app/build.gradle.kts"
     gradle_text = gradle.read_text(encoding="utf-8")
     old_version = 'versionCode = 9\n    versionName = "0.9.0"'

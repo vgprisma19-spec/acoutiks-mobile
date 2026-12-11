@@ -7,6 +7,7 @@ on:
       - '*.zip'
       - '**/*.zip'
       - '.github/workflows/build-apk-from-zip.yml'
+      - '.github/scripts/**
   workflow_dispatch:
 
 permissions:
