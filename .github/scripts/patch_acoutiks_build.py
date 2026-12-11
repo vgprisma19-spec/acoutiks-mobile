@@ -33,6 +33,13 @@ def patch_project(project: Path) -> None:
         2,
         "SFZ InputStream byte limit",
     )
+    text = replace_exact(
+        text,
+        'readBytesLimited(it, MAX_MAPPING_DEFINITION_BYTES, "Definição do instrumento excede o limite permitido.")',
+        'readBytesLimited(it, MAX_MAPPING_DEFINITION_BYTES.toLong(), "Definição do instrumento excede o limite permitido.")',
+        1,
+        "AKP instrument definition InputStream byte limit",
+    )
 
     lines = text.splitlines(keepends=True)
     declaration = "val instrumentRegions = mutableListOf<AkpManifestRegion>()"
@@ -102,6 +109,7 @@ def patch_project(project: Path) -> None:
         report.write_text(
             "# Acoutiks Mobile 0.9.1 — Correção de build\n\n"
             "- Corrigida a conversão de Int para Long nos limites de leitura SFZ para InputStream.\n"
+            "- Corrigida a conversão de Int para Long ao validar definições de instrumentos em arquivos AKP.\n"
             "- Movida a lista instrumentRegions para o escopo da função de empacotamento, "
             "mantendo-a disponível após o fechamento do ZIP writer.\n"
             "- Incrementado versionCode para 10 e versionName para 0.9.1.\n"
