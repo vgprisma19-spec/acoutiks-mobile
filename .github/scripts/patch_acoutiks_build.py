@@ -28,11 +28,24 @@ def patch_project(project: Path) -> None:
 
     text = replace_exact(
         text,
-        'readBytesLimited(it, MAX_MAPPING_DEFINITION_BYTES, "A definição SFZ excede 2 MiB.")',
+        'readBytesLimited(it, MAX_MAPPING_DEFINITION_BYTES.toLong(), "A definição SFZ excede 2 MiB.")',
         'readBytesLimited(it, MAX_MAPPING_DEFINITION_BYTES.toLong(), "A definição SFZ excede 2 MiB.")',
         2,
         "SFZ InputStream byte limit",
     )
+
+    # The AKP manifest reader also passes this limit to the InputStream overload.
+    # Keep its type consistent with the Long maxBytes parameter.
+    text = replace_exact(
+        text,
+        'readBytesLimited(it, MAX_MAPPING_DEFINITION_BYTES, "Definição do instrumento excede o limite permitido.")',
+        'readBytesLimited(it, MAX_MAPPING_DEFINITION_BYTES.toLong(), "Definição do instrumento excede o limite permitido.")',
+        1,
+        "AKP manifest mapping byte limit",
+    )
+
+    if 'readBytesLimited(it, MAX_MAPPING_DEFINITION_BYTES, "Definição do instrumento excede o limite permitido.")' in text:
+        raise RuntimeError("AKP mapping byte limit is still Int; expected an explicit Long conversion.")
 
     lines = text.splitlines(keepends=True)
     declaration = "val instrumentRegions = mutableListOf<AkpManifestRegion>()"
@@ -61,22 +74,7 @@ def patch_project(project: Path) -> None:
     text = "".join(lines)
     source.write_text(text, encoding="utf-8")
 
-    # Print the exact archive-reading call sites in CI so compile failures can be
-    # fixed against the real extracted source instead of guessed line numbers.
-    print("=== AKP ARCHIVE MANAGER ZIP READ CALL SITES ===")
-    source_lines = text.splitlines()
-    shown = set()
-    for line_number, line in enumerate(source_lines, start=1):
-        if "readBytesLimited(" in line or "ZipInputStream" in line:
-            first = max(1, line_number - 3)
-            last = min(len(source_lines), line_number + 3)
-            if any(number in shown for number in range(first, last + 1)):
-                continue
-            print(f"--- Kotlin lines {first}-{last} ---")
-            for number in range(first, last + 1):
-                print(f"{number}: {source_lines[number - 1]}")
-                shown.add(number)
-    print("=== END ZIP READ CALL SITES ===")
+    print('Validated InputStream size limit types for SFZ and AKP manifest readers.')
 
     gradle = project / "app/build.gradle.kts"
     gradle_text = gradle.read_text(encoding="utf-8")
