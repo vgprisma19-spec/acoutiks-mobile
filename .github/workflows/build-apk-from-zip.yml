@@ -129,7 +129,9 @@ jobs:
       - name: Accept SDK licenses and install Android packages
         shell: bash
         run: |
-          yes | sdkmanager --licenses >/dev/null
+          set +o pipefail
+          yes 2>/dev/null | sdkmanager --licenses >/dev/null
+          set -o pipefail
           sdkmanager \
             "platform-tools" \
             "platforms;android-34" \
