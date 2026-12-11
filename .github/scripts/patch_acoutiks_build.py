@@ -34,18 +34,31 @@ def patch_project(project: Path) -> None:
         "SFZ InputStream byte limit",
     )
 
-    function_anchor = "        val manifestZones = mutableListOf<AkpManifestZone>()\n"
-    outer_decl = "        val instrumentRegions = mutableListOf<AkpManifestRegion>()\n"
-    inner_decl = "                val instrumentRegions = mutableListOf<AkpManifestRegion>()\n"
-    if function_anchor not in text:
-        raise RuntimeError("packageCandidatesToAkp scope anchor not found.")
-    if outer_decl in text and inner_decl not in text:
-        pass
-    elif outer_decl not in text and inner_decl in text:
-        text = text.replace(function_anchor, function_anchor + outer_decl, 1)
-        text = text.replace(inner_decl, "", 1)
+    lines = text.splitlines(keepends=True)
+    declaration = "val instrumentRegions = mutableListOf<AkpManifestRegion>()"
+    outer_indices = [
+        i for i, line in enumerate(lines)
+        if line.strip() == declaration and len(line) - len(line.lstrip()) == 8
+    ]
+    inner_indices = [
+        i for i, line in enumerate(lines)
+        if line.strip() == declaration and len(line) - len(line.lstrip()) == 16
+    ]
+    if len(outer_indices) == 1 and len(inner_indices) == 0:
+        pass  # Already patched.
+    elif len(outer_indices) == 0 and len(inner_indices) == 1:
+        anchor_indices = [
+            i for i, line in enumerate(lines)
+            if line.strip() == "val manifestZones = mutableListOf<AkpManifestZone>()"
+            and len(line) - len(line.lstrip()) == 8
+        ]
+        if len(anchor_indices) != 1:
+            raise RuntimeError("packageCandidatesToAkp scope anchor not found uniquely.")
+        lines.insert(anchor_indices[0] + 1, "        " + declaration + "\\n")
+        lines.pop(inner_indices[0] + 1)
     else:
         raise RuntimeError("instrumentRegions has an unexpected declaration or scope.")
+    text = "".join(lines)
     source.write_text(text, encoding="utf-8")
 
     gradle = project / "app/build.gradle.kts"
