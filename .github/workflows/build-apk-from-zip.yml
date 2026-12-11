@@ -225,7 +225,16 @@ jobs:
         env:
           PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
         run: |
-          python3 .github/scripts/patch_acoutiks_build.py "$PROJECT_DIR" "$GITHUB_WORKSPACE/Acoutiks_Mobile_0.9.1_Build_Fix.zip"
+          python3 .github/scripts/patch_acoutiks_build.py "$PROJECT_DIR" "$GITHUB_WORKSPACE/Acoutiks_Mobile_0.9.2_Polifonia_SF2_Audio_Fix.zip"
+
+      - name: Run Android unit tests
+        shell: bash
+        env:
+          PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
+        run: |
+          cd "$PROJECT_DIR"
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --console=plain --stacktrace testDebugUnitTest
 
       - name: Build debug APK
         shell: bash
@@ -274,7 +283,7 @@ jobs:
         continue-on-error: true
         shell: bash
         env:
-          FIXED_ZIP_PATH: Acoutiks_Mobile_0.9.1_Build_Fix.zip
+          FIXED_ZIP_PATH: Acoutiks_Mobile_0.9.2_Polifonia_SF2_Audio_Fix.zip
         run: |
           if [ ! -s "$FIXED_ZIP_PATH" ]; then
             echo "Corrected source ZIP was not generated."
@@ -286,7 +295,7 @@ jobs:
           if git diff --cached --quiet; then
             echo "Corrected source ZIP is already up to date."
           else
-            git commit -m "Publish Acoutiks Mobile 0.9.1 build fix"
+            git commit -m "Publish Acoutiks Mobile 0.9.2 audio and SF2 fixes"
             git push origin "HEAD:${GITHUB_REF_NAME}"
           fi
 
