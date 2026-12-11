@@ -54,7 +54,7 @@ def patch_project(project: Path) -> None:
         ]
         if len(anchor_indices) != 1:
             raise RuntimeError("packageCandidatesToAkp scope anchor not found uniquely.")
-        lines.insert(anchor_indices[0] + 1, "        " + declaration + "\\n")
+        lines.insert(anchor_indices[0] + 1, "        " + declaration + "\n")
         lines.pop(inner_indices[0] + 1)
     else:
         raise RuntimeError("instrumentRegions has an unexpected declaration or scope.")
