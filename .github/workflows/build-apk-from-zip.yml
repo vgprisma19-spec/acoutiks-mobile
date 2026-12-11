@@ -148,6 +148,7 @@ jobs:
           ZIP_PATH: ${{ steps.select-zip.outputs.zip_path }}
         run: |
           python3 - "$ZIP_PATH" "$RUNNER_TEMP/acoutiks-source" <<'PY'
+          import os
           import shutil
           import stat
           import sys
