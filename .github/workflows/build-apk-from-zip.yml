@@ -5,6 +5,8 @@ on:
     paths:
       - '*.zip'
       - '**/*.zip'
+      - '.github/workflows/build-apk-from-zip.yml'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -24,15 +26,18 @@ jobs:
         uses: actions/checkout@v7
         with:
           lfs: true
+          fetch-depth: 0
 
-      - name: Identify the ZIP added or changed in this push
+      - name: Identify the ZIP to build
         id: select-zip
         shell: bash
         run: |
           python3 <<'PY'
           import json
           import os
+          import subprocess
           import sys
+          from pathlib import Path
 
           with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
               event = json.load(f)
@@ -42,27 +47,71 @@ jobs:
               changed.update(commit.get("added", []))
               changed.update(commit.get("modified", []))
 
-          zip_files = sorted(
-              path for path in changed
-              if path.lower().endswith(".zip") and os.path.isfile(path)
+          before = event.get("before", "")
+          after = event.get("after", "")
+          if before and after and set(before) != {"0"}:
+              diff = subprocess.run(
+                  ["git", "diff", "--name-only", before, after, "--", "*.zip", "**/*.zip"],
+                  text=True, capture_output=True
+              )
+              if diff.returncode == 0:
+                  changed.update(line.strip() for line in diff.stdout.splitlines() if line.strip())
+
+          listed = subprocess.run(
+              ["git", "ls-files", "-co", "--exclude-standard", "--", "*.zip", "**/*.zip"],
+              text=True, capture_output=True, check=True
           )
+          available = sorted({
+              path.strip() for path in listed.stdout.splitlines()
+              if path.strip().lower().endswith(".zip") and Path(path.strip()).is_file()
+          })
 
-          if not zip_files:
-              print("No ZIP file added or modified in this push.", file=sys.stderr)
-              sys.exit(1)
+          changed_available = sorted(path for path in changed if path in available)
 
-          if len(zip_files) != 1:
+          if len(changed_available) == 1:
+              selected = changed_available[0]
+          elif len(changed_available) > 1:
               print(
-                  "Please upload one Android project ZIP per commit/push. "
-                  f"Found {len(zip_files)} ZIP files: {zip_files}",
-                  file=sys.stderr,
+                  "More than one ZIP changed in this push. Upload one Android project ZIP per push: "
+                  + ", ".join(changed_available),
+                  file=sys.stderr
+              )
+              sys.exit(1)
+          elif len(available) == 1:
+              # Fallback for push events whose commits array/diff does not list changed files.
+              selected = available[0]
+          elif len(available) > 1:
+              # For manual runs or incomplete push metadata, select the most recently committed ZIP.
+              timestamps = {}
+              for path in available:
+                  result = subprocess.run(
+                      ["git", "log", "-1", "--format=%ct", "--", path],
+                      text=True, capture_output=True
+                  )
+                  timestamps[path] = int(result.stdout.strip() or "0")
+              newest = max(timestamps.values())
+              latest = sorted(path for path, stamp in timestamps.items() if stamp == newest)
+              if len(latest) != 1:
+                  print(
+                      "Could not uniquely select a ZIP. Please upload one ZIP per commit. "
+                      "Available ZIP files: " + ", ".join(available),
+                      file=sys.stderr
+                  )
+                  sys.exit(1)
+              selected = latest[0]
+          else:
+              print(
+                  "No ZIP file exists in the repository checkout. Upload the Android project ZIP "
+                  "to the repository, commit it, and try again. Checked tracked/untracked ZIP files; "
+                  f"push metadata listed {len(changed)} changed paths.",
+                  file=sys.stderr
               )
               sys.exit(1)
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
-              out.write(f"zip_path={zip_files[0]}\n")
+              out.write(f"zip_path={selected}\n")
 
-          print(f"Project archive: {zip_files[0]}")
+          print(f"Selected Android project archive: {selected}")
           PY
 
       - name: Set up Java 17
@@ -91,7 +140,6 @@ jobs:
           ZIP_PATH: ${{ steps.select-zip.outputs.zip_path }}
         run: |
           python3 - "$ZIP_PATH" "$RUNNER_TEMP/acoutiks-source" <<'PY'
-          import os
           import shutil
           import stat
           import sys
@@ -144,7 +192,7 @@ jobs:
                   "gradlew, gradle/wrapper/gradle-wrapper.properties, and "
                   "gradle/wrapper/gradle-wrapper.jar. "
                   f"Found {len(wrappers)} complete Gradle wrappers.",
-                  file=sys.stderr,
+                  file=sys.stderr
               )
               sys.exit(1)
 
