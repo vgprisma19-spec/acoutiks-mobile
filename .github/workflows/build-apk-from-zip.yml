@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: apk-build-${{ github.ref }}
@@ -218,22 +218,12 @@ jobs:
           print(f"Android project root: {project_dir}")
           PY
 
-      - name: Show Kotlin source context for diagnostics
-        if: always()
+      - name: Apply Acoutiks 0.9.1 Kotlin build fix
         shell: bash
         env:
           PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
         run: |
-          if [ -n "$PROJECT_DIR" ] && [ -f "$PROJECT_DIR/app/src/main/java/com/example/importer/AkpArchiveManager.kt" ]; then
-            echo "===== AkpArchiveManager.kt lines 232-250 ====="
-            nl -ba "$PROJECT_DIR/app/src/main/java/com/example/importer/AkpArchiveManager.kt" | sed -n '232,250p'
-            echo "===== AkpArchiveManager.kt lines 420-438 ====="
-            nl -ba "$PROJECT_DIR/app/src/main/java/com/example/importer/AkpArchiveManager.kt" | sed -n '420,438p'
-            echo "===== AkpArchiveManager.kt lines 838-860 ====="
-            nl -ba "$PROJECT_DIR/app/src/main/java/com/example/importer/AkpArchiveManager.kt" | sed -n '838,860p'
-          else
-            echo "AkpArchiveManager.kt not found at expected path."
-          fi
+          python3 .github/scripts/patch_acoutiks_build.py "$PROJECT_DIR" "$GITHUB_WORKSPACE/Acoutiks_Mobile_0.9.1_Build_Fix.zip"
 
       - name: Build debug APK
         shell: bash
@@ -242,7 +232,7 @@ jobs:
         run: |
           cd "$PROJECT_DIR"
           chmod +x ./gradlew
-          ./gradlew --no-daemon --stacktrace assembleDebug
+          ./gradlew --no-daemon --console=plain --stacktrace assembleDebug
 
       - name: Collect generated APK files
         shell: bash
@@ -276,6 +266,27 @@ jobs:
 
           print(f"Collected {len(apks)} APK file(s).")
           PY
+
+      - name: Publish corrected Acoutiks source ZIP
+        if: success()
+        continue-on-error: true
+        shell: bash
+        env:
+          FIXED_ZIP_PATH: Acoutiks_Mobile_0.9.1_Build_Fix.zip
+        run: |
+          if [ ! -s "$FIXED_ZIP_PATH" ]; then
+            echo "Corrected source ZIP was not generated."
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- "$FIXED_ZIP_PATH"
+          if git diff --cached --quiet; then
+            echo "Corrected source ZIP is already up to date."
+          else
+            git commit -m "Publish Acoutiks Mobile 0.9.1 build fix"
+            git push origin "HEAD:${GITHUB_REF_NAME}"
+          fi
 
       - name: Upload APK artifact
         id: upload-apk
