@@ -1,0 +1,223 @@
+name: Build APK from uploaded ZIP
+
+on:
+  push:
+    paths:
+      - '*.zip'
+      - '**/*.zip'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apk-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    name: Extract project and build Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Identify the ZIP added or changed in this push
+        id: select-zip
+        shell: bash
+        run: |
+          python3 <<'PY'
+          import json
+          import os
+          import sys
+
+          with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as f:
+              event = json.load(f)
+
+          changed = set()
+          for commit in event.get("commits", []):
+              changed.update(commit.get("added", []))
+              changed.update(commit.get("modified", []))
+
+          zip_files = sorted(
+              path for path in changed
+              if path.lower().endswith(".zip") and os.path.isfile(path)
+          )
+
+          if not zip_files:
+              print("No ZIP file added or modified in this push.", file=sys.stderr)
+              sys.exit(1)
+
+          if len(zip_files) != 1:
+              print(
+                  "Please upload one Android project ZIP per commit/push. "
+                  f"Found {len(zip_files)} ZIP files: {zip_files}",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"zip_path={zip_files[0]}\\n")
+
+          print(f"Project archive: {zip_files[0]}")
+          PY
+
+      - name: Set up Java 17
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v4.0.4
+        with:
+          packages: |
+            platform-tools
+            platforms;android-34
+            platforms;android-35
+            platforms;android-36
+            build-tools;34.0.0
+            build-tools;35.0.0
+            build-tools;36.0.0
+
+      - name: Safely extract ZIP and locate the Android project
+        id: extract
+        shell: bash
+        env:
+          ZIP_PATH: ${{ steps.select-zip.outputs.zip_path }}
+        run: |
+          python3 - "$ZIP_PATH" "$RUNNER_TEMP/acoutiks-source" <<'PY'
+          import os
+          import shutil
+          import stat
+          import sys
+          import zipfile
+          from pathlib import Path, PurePosixPath
+
+          archive = Path(sys.argv[1])
+          destination = Path(sys.argv[2]).resolve()
+          destination.mkdir(parents=True, exist_ok=True)
+
+          try:
+              with zipfile.ZipFile(archive) as zf:
+                  for item in zf.infolist():
+                      normalized = item.filename.replace("\\\\", "/")
+                      relative = PurePosixPath(normalized)
+
+                      if relative.is_absolute() or ".." in relative.parts:
+                          raise ValueError(f"Unsafe ZIP entry: {item.filename}")
+
+                      mode = item.external_attr >> 16
+                      if stat.S_ISLNK(mode):
+                          raise ValueError(f"Symbolic links are not allowed: {item.filename}")
+
+                      target = (destination / Path(*relative.parts)).resolve()
+                      try:
+                          target.relative_to(destination)
+                      except ValueError:
+                          raise ValueError(f"ZIP entry escapes extraction folder: {item.filename}")
+
+                      if item.is_dir():
+                          target.mkdir(parents=True, exist_ok=True)
+                      else:
+                          target.parent.mkdir(parents=True, exist_ok=True)
+                          with zf.open(item) as source, target.open("wb") as output:
+                              shutil.copyfileobj(source, output)
+          except (zipfile.BadZipFile, OSError, ValueError) as exc:
+              print(f"Could not safely extract the uploaded ZIP: {exc}", file=sys.stderr)
+              sys.exit(1)
+
+          wrappers = [
+              path for path in destination.rglob("gradlew")
+              if path.is_file() and (path.parent / "gradle" / "wrapper" / "gradle-wrapper.properties").is_file()
+          ]
+
+          if len(wrappers) != 1:
+              print(
+                  "The ZIP must contain exactly one Android/Gradle project with "
+                  "gradlew and gradle/wrapper/gradle-wrapper.properties. "
+                  f"Found {len(wrappers)} Gradle wrappers.",
+                  file=sys.stderr,
+              )
+              sys.exit(1)
+
+          project_dir = wrappers[0].parent
+          if not any((project_dir / name).is_file() for name in (
+              "settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"
+          )):
+              print("Gradle wrapper found, but no Gradle project settings/build file was found.", file=sys.stderr)
+              sys.exit(1)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+              out.write(f"project_dir={project_dir}\\n")
+
+          print(f"Android project root: {project_dir}")
+          PY
+
+      - name: Build debug APK
+        shell: bash
+        env:
+          PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
+        run: |
+          cd "$PROJECT_DIR"
+          chmod +x ./gradlew
+          ./gradlew --no-daemon --stacktrace assembleDebug
+
+      - name: Collect generated APK files
+        shell: bash
+        env:
+          PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
+        run: |
+          python3 - "$PROJECT_DIR" "$GITHUB_WORKSPACE/apk-output" <<'PY'
+          import shutil
+          import sys
+          from pathlib import Path
+
+          project = Path(sys.argv[1]).resolve()
+          output = Path(sys.argv[2]).resolve()
+          output.mkdir(parents=True, exist_ok=True)
+
+          apks = [
+              path for path in project.rglob("*.apk")
+              if "build" in path.parts and "outputs" in path.parts and "apk" in path.parts
+          ]
+
+          if not apks:
+              print("Gradle completed but no APK was found under build/outputs/apk.", file=sys.stderr)
+              sys.exit(1)
+
+          for apk in apks:
+              relative = apk.relative_to(project)
+              target = output / relative
+              target.parent.mkdir(parents=True, exist_ok=True)
+              shutil.copy2(apk, target)
+              print(f"Collected: {target}")
+
+          print(f"Collected {len(apks)} APK file(s).")
+          PY
+
+      - name: Upload APK artifact
+        id: upload-apk
+        uses: actions/upload-artifact@v7
+        with:
+          name: Acoutiks-Mobile-APK
+          path: apk-output/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Add download link to workflow summary
+        shell: bash
+        env:
+          ARTIFACT_URL: ${{ steps.upload-apk.outputs.artifact-url }}
+        run: |
+          {
+            echo "## Acoutiks Mobile — APK gerado"
+            echo
+            echo "O APK de debug foi compilado com sucesso."
+            echo
+            echo "[Baixar APK (artefato do GitHub Actions)]($ARTIFACT_URL)"
+            echo
+            echo "Este é um APK de debug. Para publicar na Play Store, será necessária uma build de release assinada."
+          } >> "$GITHUB_STEP_SUMMARY"
