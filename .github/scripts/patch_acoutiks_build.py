@@ -1,0 +1,111 @@
+#!/usr/bin/env python3
+"""Patch the Acoutiks Android project before building the uploaded source ZIP."""
+from __future__ import annotations
+
+import sys
+import zipfile
+from pathlib import Path
+
+
+def replace_exact(text: str, old: str, new: str, expected: int, label: str) -> str:
+    old_count = text.count(old)
+    new_count = text.count(new)
+    if old_count == expected:
+        return text.replace(old, new)
+    if old_count == 0 and new_count == expected:
+        return text
+    raise RuntimeError(
+        f"Patch guard failed for {label}: expected {expected} old or fixed occurrences; "
+        f"found old={old_count}, fixed={new_count}."
+    )
+
+
+def patch_project(project: Path) -> None:
+    source = project / "app/src/main/java/com/example/importer/AkpArchiveManager.kt"
+    if not source.is_file():
+        raise FileNotFoundError(f"AkpArchiveManager.kt not found: {source}")
+    text = source.read_text(encoding="utf-8")
+
+    text = replace_exact(
+        text,
+        'readBytesLimited(it, MAX_MAPPING_DEFINITION_BYTES, "A definição SFZ excede 2 MiB.")',
+        'readBytesLimited(it, MAX_MAPPING_DEFINITION_BYTES.toLong(), "A definição SFZ excede 2 MiB.")',
+        2,
+        "SFZ InputStream byte limit",
+    )
+
+    function_anchor = "        val manifestZones = mutableListOf<AkpManifestZone>()\n"
+    outer_decl = "        val instrumentRegions = mutableListOf<AkpManifestRegion>()\n"
+    inner_decl = "                val instrumentRegions = mutableListOf<AkpManifestRegion>()\n"
+    if function_anchor not in text:
+        raise RuntimeError("packageCandidatesToAkp scope anchor not found.")
+    if outer_decl in text and inner_decl not in text:
+        pass
+    elif outer_decl not in text and inner_decl in text:
+        text = text.replace(function_anchor, function_anchor + outer_decl, 1)
+        text = text.replace(inner_decl, "", 1)
+    else:
+        raise RuntimeError("instrumentRegions has an unexpected declaration or scope.")
+    source.write_text(text, encoding="utf-8")
+
+    gradle = project / "app/build.gradle.kts"
+    gradle_text = gradle.read_text(encoding="utf-8")
+    old_version = 'versionCode = 9\n    versionName = "0.9.0"'
+    new_version = 'versionCode = 10\n    versionName = "0.9.1"'
+    if old_version in gradle_text:
+        gradle_text = gradle_text.replace(old_version, new_version, 1)
+    elif new_version not in gradle_text:
+        raise RuntimeError("Unexpected app version; refusing to overwrite it.")
+    gradle.write_text(gradle_text, encoding="utf-8")
+
+    readme = project / "README.md"
+    if readme.is_file():
+        readme_text = readme.read_text(encoding="utf-8")
+        readme_text = readme_text.replace(
+            'Versão do projeto: **0.9.0** (polifonia, carregamento de samples e correções do conversor SoundFont 2).',
+            'Versão do projeto: **0.9.1** (correção de build no importador de bibliotecas e preservação do mapeamento SFZ).',
+        )
+        readme.write_text(readme_text, encoding="utf-8")
+
+    report = project / "RELATORIO_ACOUTIKS_0_9_1_CORRECAO_BUILD.md"
+    if not report.exists():
+        report.write_text(
+            "# Acoutiks Mobile 0.9.1 — Correção de build\n\n"
+            "- Corrigida a conversão de Int para Long nos limites de leitura SFZ para InputStream.\n"
+            "- Movida a lista instrumentRegions para o escopo da função de empacotamento, "
+            "mantendo-a disponível após o fechamento do ZIP writer.\n"
+            "- Incrementado versionCode para 10 e versionName para 0.9.1.\n"
+            "- O formato AKP, os samples originais e as regras de mapeamento SFZ não foram alterados.\n",
+            encoding="utf-8",
+        )
+
+
+def package_project(project: Path, archive: Path) -> None:
+    archive.parent.mkdir(parents=True, exist_ok=True)
+    archive.unlink(missing_ok=True)
+    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+        for path in sorted(project.rglob("*")):
+            if not path.is_file():
+                continue
+            if path.is_symlink():
+                raise RuntimeError(f"Symlink is not allowed in source package: {path}")
+            zf.write(path, arcname=path.relative_to(project).as_posix())
+
+
+def main() -> int:
+    if len(sys.argv) != 3:
+        print("Usage: patch_acoutiks_build.py PROJECT_DIR OUTPUT_ZIP", file=sys.stderr)
+        return 2
+    project = Path(sys.argv[1]).resolve()
+    archive = Path(sys.argv[2]).resolve()
+    if not project.is_dir():
+        raise NotADirectoryError(project)
+    patch_project(project)
+    package_project(project, archive)
+    print(f"Applied Acoutiks 0.9.1 build fix in {project}")
+    print(f"Created corrected source ZIP: {archive} ({archive.stat().st_size} bytes)")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
