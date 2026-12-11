@@ -642,8 +642,7 @@ def set_project_version(project: Path) -> None:
         "- initialAttenuation nunca recebe valor negativo; ganhos SFZ positivos são aplicados ao PCM.\n"
         "- Validador verifica geradores duplicados, ordenação e intervalos MIDI/velocity.\n"
         "- Testes de compatibilidade SF2, polifonia, velocity e clipping adicionados.\n\n"
-        "A build e os testes automatizados não substituem validação final no SoundFont Player do FL Studio Mobile em aparelho real.\n",
-        encoding="utf-8",
+        "A build e os testes automatizados não substituem validação final no SoundFont Player do FL Studio Mobile em aparelho real.\n"
     )
     if not report.is_file() or report.read_text(encoding="utf-8") != report_content:
         report.write_text(report_content, encoding="utf-8")
