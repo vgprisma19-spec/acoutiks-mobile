@@ -72,21 +72,25 @@ def patch_build_fixes(project: Path) -> None:
         lines.pop(inner_index)
     else:
         raise RuntimeError("instrumentRegions has an unexpected declaration or scope.")
-    source.write_text("".join(lines), encoding="utf-8")
+    final_text = "".join(lines)
+    if final_text != source.read_text(encoding="utf-8"):
+        source.write_text(final_text, encoding="utf-8")
 
 
 def patch_audio(project: Path) -> None:
     path = project / "app/src/main/java/com/example/audio/PianoAudioEngine.kt"
     text = path.read_text(encoding="utf-8")
+    original_text = text
 
     text = replace_exact(
         text,
-        "    private var effectsProcessor = InstrumentEffectsProcessor(SAMPLE_RATE)\n",
+        "    private var effectsProcessor = InstrumentEffectsProcessor(SAMPLE_RATE)\n\n    @Volatile private var running = false\n",
         "    private var effectsProcessor = InstrumentEffectsProcessor(SAMPLE_RATE)\n"
         "    // Render-thread-owned meters and limiter state: no per-buffer result objects or allocations.\n"
         "    private var lastChunkActiveCount = 0\n"
         "    private var lastChunkPeak = 0f\n"
-        "    private var limiterGain = 1f\n",
+        "    private var limiterGain = 1f\n\n"
+        "    @Volatile private var running = false\n",
         1,
         "audio render telemetry fields",
     )
@@ -180,7 +184,13 @@ def patch_audio(project: Path) -> None:
         1,
         "imported sample velocity",
     )
-    text = replace_exact(text, "        updateActiveNotesSnapshot()\n", "", 3, "per-voice StateFlow publication removal")
+    snapshot_call = "        updateActiveNotesSnapshot()\n"
+    if text.count(snapshot_call) == 3:
+        text = text.replace(snapshot_call, "")
+    elif text.count(snapshot_call) == 0 and "if (activeNotesChanged) updateActiveNotesSnapshot()" in text:
+        pass
+    else:
+        raise RuntimeError("Unexpected active-note snapshot publication call count.")
     text = replace_exact(
         text,
         "        sustainPedalDown = false\n"
@@ -239,13 +249,21 @@ def patch_audio(project: Path) -> None:
         1,
         "chunk telemetry assignment",
     )
-    path.write_text(text, encoding="utf-8")
+    if text != original_text:
+        path.write_text(text, encoding="utf-8")
 
 
 def patch_sf2_writer(project: Path) -> None:
     path = project / "app/src/main/java/com/example/codec/SoundFont2Writer.kt"
     text = path.read_text(encoding="utf-8")
-    text = replace_exact(text, "import kotlin.math.ln\n", "import kotlin.math.ln\nimport kotlin.math.pow\n", 1, "positive SFZ gain math")
+    original_text = text
+    text = replace_exact(
+        text,
+        "import kotlin.math.ln\nimport kotlin.math.roundToInt\n",
+        "import kotlin.math.ln\nimport kotlin.math.pow\nimport kotlin.math.roundToInt\n",
+        1,
+        "positive SFZ gain math",
+    )
     text = replace_exact(
         text,
         "                    writePcm16(out, pcm.left, start, end)\n"
@@ -341,12 +359,16 @@ def patch_sf2_writer(project: Path) -> None:
             val safe = if (value.isFinite()) value.coerceIn(-1f, 1f) else 0f
 '''
     text = replace_exact(text, old_write, new_write, 1, "SF2 PCM gain")
-    path.write_text(text, encoding="utf-8")
+    if text != original_text:
+        path.write_text(text, encoding="utf-8")
 
 
 def patch_sf2_validator(project: Path) -> None:
     path = project / "app/src/main/java/com/example/codec/SoundFont2Validator.kt"
     text = path.read_text(encoding="utf-8")
+    if "ordinaryOperators == ordinaryOperators.sorted()" in text:
+        return
+    original_text = text
     text = replace_exact(
         text,
         "                var sampleId: Int? = null\n"
@@ -401,7 +423,8 @@ def patch_sf2_validator(project: Path) -> None:
         1,
         "SF2 generator canonical validation",
     )
-    path.write_text(text, encoding="utf-8")
+    if text != original_text:
+        path.write_text(text, encoding="utf-8")
 
 
 def patch_sf2_tests(project: Path) -> None:
@@ -458,11 +481,14 @@ def patch_sf2_tests(project: Path) -> None:
     }
 
 '''
-    if marker in text:
+    has_order_test = "fun generatorsUseCanonicalOrderForStrictMobileSoundFontReaders()" in text
+    has_gain_test = "fun positiveSfzVolumeIsBakedIntoPcmInsteadOfWritingNegativeAttenuation()" in text
+    if not has_order_test and not has_gain_test and marker in text:
         text = text.replace(marker, tests + marker, 1)
-    elif "fun generatorsUseCanonicalOrderForStrictMobileSoundFontReaders()" not in text or "fun positiveSfzVolumeIsBakedIntoPcmInsteadOfWritingNegativeAttenuation()" not in text:
-        raise RuntimeError("Could not place the new SF2 compatibility tests.")
-    path.write_text(text, encoding="utf-8")
+    elif not (has_order_test and has_gain_test):
+        raise RuntimeError("SF2 compatibility tests are only partially present.")
+    if text != path.read_text(encoding="utf-8"):
+        path.write_text(text, encoding="utf-8")
 
 
 AUDIO_TEST = '''package com.example
@@ -583,12 +609,13 @@ def set_project_version(project: Path) -> None:
     current = (int(match.group(2)), match.group(4))
     if current not in {(9, "0.9.0"), (10, "0.9.1"), (11, "0.9.2")}:
         raise RuntimeError(f"Unexpected app version {current}; refusing to overwrite it.")
-    gradle_text = (
-        gradle_text[:match.start()]
-        + f'{match.group(1)}11{match.group(3)}"0.9.2"'
-        + gradle_text[match.end():]
-    )
-    gradle.write_text(gradle_text, encoding="utf-8")
+    if current != (11, "0.9.2"):
+        gradle_text = (
+            gradle_text[:match.start()]
+            + f'{match.group(1)}11{match.group(3)}"0.9.2"'
+            + gradle_text[match.end():]
+        )
+        gradle.write_text(gradle_text, encoding="utf-8")
 
     readme = project / "README.md"
     if readme.is_file():
@@ -599,10 +626,11 @@ def set_project_version(project: Path) -> None:
             readme_text,
             count=1,
         )
-        readme.write_text(readme_text, encoding="utf-8")
+        if readme_text != readme.read_text(encoding="utf-8"):
+            readme.write_text(readme_text, encoding="utf-8")
 
     report = project / "RELATORIO_ACOUTIKS_0_9_2_POLIFONIA_SF2.md"
-    report.write_text(
+    report_content = (
         "# Acoutiks Mobile 0.9.2 — áudio polifônico e exportação SF2\n\n"
         "## Engine de áudio\n"
         "- Publicação de notas ativas uma vez por lote de comandos, não uma vez por voz.\n"
@@ -617,6 +645,8 @@ def set_project_version(project: Path) -> None:
         "A build e os testes automatizados não substituem validação final no SoundFont Player do FL Studio Mobile em aparelho real.\n",
         encoding="utf-8",
     )
+    if not report.is_file() or report.read_text(encoding="utf-8") != report_content:
+        report.write_text(report_content, encoding="utf-8")
 
 
 def package_project(project: Path, archive: Path) -> None:
