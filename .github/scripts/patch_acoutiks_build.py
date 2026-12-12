@@ -491,6 +491,20 @@ def patch_sf2_tests(project: Path) -> None:
         path.write_text(text, encoding="utf-8")
 
 
+def patch_selector_test_order(project: Path) -> None:
+    path = project / "app/src/test/java/com/example/SampleZoneSelectorTest.kt"
+    text = path.read_text(encoding="utf-8")
+    text = replace_exact(
+        text,
+        'assertEquals(listOf("violin-soft", "violin-body-layer"), index.selectAll(62, 50).map { it.zone.entryName }.sorted())',
+        'assertEquals(listOf("violin-body-layer", "violin-soft"), index.selectAll(62, 50).map { it.zone.entryName }.sorted())',
+        1,
+        "sorted explicit SFZ layer expectation",
+    )
+    if text != path.read_text(encoding="utf-8"):
+        path.write_text(text, encoding="utf-8")
+
+
 AUDIO_TEST = '''package com.example
 
 import com.example.audio.PianoAudioEngine
@@ -674,6 +688,7 @@ def main() -> int:
     patch_sf2_writer(project)
     patch_sf2_validator(project)
     patch_sf2_tests(project)
+    patch_selector_test_order(project)
     patch_audio_tests(project)
     set_project_version(project)
     package_project(project, archive)
