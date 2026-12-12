@@ -45,19 +45,38 @@ jobs:
               event = json.load(f)
 
           changed = set()
+          removed = set()
           for commit in event.get("commits", []):
               changed.update(commit.get("added", []))
               changed.update(commit.get("modified", []))
+              removed.update(commit.get("removed", []))
 
           before = event.get("before", "")
           after = event.get("after", "")
           if before and after and set(before) != {"0"}:
               diff = subprocess.run(
-                  ["git", "diff", "--name-only", before, after, "--", "*.zip", "**/*.zip"],
+                  ["git", "diff", "--name-status", before, after, "--", "*.zip", "**/*.zip"],
                   text=True, capture_output=True
               )
               if diff.returncode == 0:
-                  changed.update(line.strip() for line in diff.stdout.splitlines() if line.strip())
+                  for line in diff.stdout.splitlines():
+                      status, *paths = line.split("\t")
+                      if status.startswith("D") and paths:
+                          removed.add(paths[0])
+                      elif status[:1] in {"A", "M", "C", "R"} and paths:
+                          changed.add(paths[-1])
+
+          changed_zips = {path for path in changed if path.lower().endswith(".zip")}
+          removed_zips = {path for path in removed if path.lower().endswith(".zip")}
+
+          if removed_zips and not changed_zips:
+              with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
+                  out.write("zip_path=\n")
+              print(
+                  "Skipping APK build because this push only removed ZIP archives: "
+                  + ", ".join(sorted(removed_zips))
+              )
+              sys.exit(0)
 
           listed = subprocess.run(
               ["git", "ls-files", "-co", "--exclude-standard", "--", "*.zip", "**/*.zip"],
@@ -68,7 +87,7 @@ jobs:
               if path.strip().lower().endswith(".zip") and Path(path.strip()).is_file()
           })
 
-          changed_available = sorted(path for path in changed if path in available)
+          changed_available = sorted(path for path in changed_zips if path in available)
 
           if len(changed_available) == 1:
               selected = changed_available[0]
@@ -116,19 +135,32 @@ jobs:
           print(f"Selected Android project archive: {selected}")
           PY
 
-      - name: Set up Java 17
+      - name: Skip build when the push only removed ZIP files
+        if: steps.select-zip.outputs.zip_path == ''
+        shell: bash
+        run: |
+          {
+            echo "## APK build skipped"
+            echo
+            echo "This push only removed ZIP archives; no Android project needs to be built."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up Java 21
+        if: steps.select-zip.outputs.zip_path != ''
         uses: actions/setup-java@v6
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
 
       - name: Set up Android SDK command-line tools
+        if: steps.select-zip.outputs.zip_path != ''
         uses: android-actions/setup-android@v4.0.4
         with:
           cmdline-tools-version: 15859902
           accept-android-sdk-licenses: false
 
       - name: Accept SDK licenses and install Android packages
+        if: steps.select-zip.outputs.zip_path != ''
         shell: bash
         run: |
           set +o pipefail
@@ -144,6 +176,7 @@ jobs:
             "build-tools;36.0.0"
 
       - name: Safely extract ZIP and locate the Android project
+        if: steps.select-zip.outputs.zip_path != ''
         id: extract
         shell: bash
         env:
@@ -220,14 +253,17 @@ jobs:
           print(f"Android project root: {project_dir}")
           PY
 
-      - name: Apply Acoutiks 0.9.1 Kotlin build fix
+      - name: Apply Acoutiks compatibility fixes
+        if: steps.select-zip.outputs.zip_path != ''
         shell: bash
         env:
           PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
+          ZIP_PATH: ${{ steps.select-zip.outputs.zip_path }}
         run: |
-          python3 .github/scripts/patch_acoutiks_build.py "$PROJECT_DIR" "$GITHUB_WORKSPACE/Acoutiks_Mobile_0.9.2_Polifonia_SF2_Audio_Fix.zip"
+          python3 .github/scripts/patch_acoutiks_build.py "$PROJECT_DIR" "$GITHUB_WORKSPACE/$ZIP_PATH"
 
       - name: Run Android unit tests
+        if: steps.select-zip.outputs.zip_path != ''
         shell: bash
         env:
           PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
@@ -237,7 +273,7 @@ jobs:
           ./gradlew --no-daemon --console=plain --stacktrace testDebugUnitTest
 
       - name: Diagnose failed unit tests
-        if: always()
+        if: always() && steps.select-zip.outputs.zip_path != ''
         shell: bash
         env:
           PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
@@ -270,6 +306,7 @@ jobs:
           PY
 
       - name: Build debug APK
+        if: steps.select-zip.outputs.zip_path != ''
         shell: bash
         env:
           PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
@@ -279,6 +316,7 @@ jobs:
           ./gradlew --no-daemon --console=plain --stacktrace assembleDebug
 
       - name: Collect generated APK files
+        if: steps.select-zip.outputs.zip_path != ''
         shell: bash
         env:
           PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
@@ -312,11 +350,11 @@ jobs:
           PY
 
       - name: Publish corrected Acoutiks source ZIP
-        if: success()
+        if: success() && steps.select-zip.outputs.zip_path != ''
         continue-on-error: true
         shell: bash
         env:
-          FIXED_ZIP_PATH: Acoutiks_Mobile_0.9.2_Polifonia_SF2_Audio_Fix.zip
+          FIXED_ZIP_PATH: ${{ steps.select-zip.outputs.zip_path }}
         run: |
           if [ ! -s "$FIXED_ZIP_PATH" ]; then
             echo "Corrected source ZIP was not generated."
@@ -328,11 +366,12 @@ jobs:
           if git diff --cached --quiet; then
             echo "Corrected source ZIP is already up to date."
           else
-            git commit -m "Publish Acoutiks Mobile 0.9.2 audio and SF2 fixes"
+            git commit -m "Publish corrected Acoutiks Android project ZIP"
             git push origin "HEAD:${GITHUB_REF_NAME}"
           fi
 
       - name: Upload APK artifact
+        if: steps.select-zip.outputs.zip_path != ''
         id: upload-apk
         uses: actions/upload-artifact@v7
         with:
@@ -342,6 +381,7 @@ jobs:
           retention-days: 30
 
       - name: Add download link to workflow summary
+        if: steps.select-zip.outputs.zip_path != ''
         shell: bash
         env:
           ARTIFACT_URL: ${{ steps.upload-apk.outputs.artifact-url }}

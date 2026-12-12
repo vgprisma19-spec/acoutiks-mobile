@@ -208,16 +208,29 @@ def patch_audio(project: Path) -> None:
         1,
         "render buffer stats allocation",
     )
-    text = replace_exact(
-        text,
+    unscaled_sample_mix = (
         "                        mixL[i] += sL\n"
-        "                        mixR[i] += sR\n",
+        "                        mixR[i] += sR\n"
+    )
+    scaled_sample_mix = (
         "                        val sampleGain = voice.velocityNorm\n"
         "                        mixL[i] += sL * sampleGain\n"
-        "                        mixR[i] += sR * sampleGain\n",
-        1,
-        "sample velocity gain",
+        "                        mixR[i] += sR * sampleGain\n"
     )
+    releasing_sample_mix = (
+        "                        val sampleGain = voice.velocityNorm * voice.envLevel\n"
+        "                        mixL[i] += sL * sampleGain\n"
+        "                        mixR[i] += sR * sampleGain\n"
+    )
+    if text.count(unscaled_sample_mix) == 1:
+        text = text.replace(unscaled_sample_mix, scaled_sample_mix)
+    elif text.count(scaled_sample_mix) == 1 or text.count(releasing_sample_mix) == 1:
+        pass
+    else:
+        raise RuntimeError(
+            "Patch guard failed for imported sample velocity: expected one unscaled mix "
+            "or a recognized velocity-scaled mix."
+        )
     text = replace_exact(
         text,
         "        var peak = 0f\n"
@@ -256,6 +269,14 @@ def patch_audio(project: Path) -> None:
 def patch_sf2_writer(project: Path) -> None:
     path = project / "app/src/main/java/com/example/codec/SoundFont2Writer.kt"
     text = path.read_text(encoding="utf-8")
+    current_writer_markers = (
+        "result += ordinary.sortedBy { it.operator }",
+        "zone.volumeDb.coerceAtMost(0f)",
+        "writePcm16(out, pcm.left, start, end, pcmGain)",
+        "gain: Float = 1f",
+    )
+    if all(marker in text for marker in current_writer_markers):
+        return
     original_text = text
     text = replace_exact(
         text,
@@ -430,6 +451,11 @@ def patch_sf2_validator(project: Path) -> None:
 def patch_sf2_tests(project: Path) -> None:
     path = project / "app/src/test/java/com/example/SoundFont2WriterTest.kt"
     text = path.read_text(encoding="utf-8")
+    if (
+        "fun generatorsUseCanonicalOrderForStrictMobileSoundFontReaders()" in text
+        and "fun positiveSfzVolumeIsBakedIntoPcmInsteadOfWritingNegativeAttenuation()" in text
+    ):
+        return
     text = replace_exact(text, 'assertEquals(3 * 12, chunkSize(bytes, pdta, "igen"))', 'assertEquals(4 * 12, chunkSize(bytes, pdta, "igen"))', 1, "SF2 canonical generator record count")
     text = replace_exact(text, 'listOf(zone("unmapped", 0, 1, 127, 44_100, 32, 1))', 'listOf(zone("unmapped", -1, 1, 127, 44_100, 32, 1))', 1, "unmapped-note fixture")
 
@@ -487,6 +513,20 @@ def patch_sf2_tests(project: Path) -> None:
         text = text.replace(marker, tests + marker, 1)
     elif not (has_order_test and has_gain_test):
         raise RuntimeError("SF2 compatibility tests are only partially present.")
+    if text != path.read_text(encoding="utf-8"):
+        path.write_text(text, encoding="utf-8")
+
+
+def patch_selector_test_order(project: Path) -> None:
+    path = project / "app/src/test/java/com/example/SampleZoneSelectorTest.kt"
+    text = path.read_text(encoding="utf-8")
+    text = replace_exact(
+        text,
+        'assertEquals(listOf("violin-soft", "violin-body-layer"), index.selectAll(62, 50).map { it.zone.entryName }.sorted())',
+        'assertEquals(listOf("violin-body-layer", "violin-soft"), index.selectAll(62, 50).map { it.zone.entryName }.sorted())',
+        1,
+        "sorted explicit SFZ layer expectation",
+    )
     if text != path.read_text(encoding="utf-8"):
         path.write_text(text, encoding="utf-8")
 
@@ -606,19 +646,25 @@ def set_project_version(project: Path) -> None:
     if len(matches) != 1:
         raise RuntimeError("Could not uniquely locate Android versionCode/versionName.")
     match = matches[0]
-    current = (int(match.group(2)), match.group(4))
-    if current not in {(9, "0.9.0"), (10, "0.9.1"), (11, "0.9.2")}:
-        raise RuntimeError(f"Unexpected app version {current}; refusing to overwrite it.")
-    if current != (11, "0.9.2"):
+    current_code = int(match.group(2))
+    current_name = match.group(4)
+    version_match = re.fullmatch(r"(\d+)\.(\d+)\.(\d+)", current_name)
+    if not version_match or current_code < 1:
+        raise RuntimeError(
+            f"Unexpected Android version metadata: code={current_code}, name={current_name!r}."
+        )
+    current_version = tuple(map(int, version_match.groups()))
+    needs_092_upgrade = current_version < (0, 9, 2)
+    if needs_092_upgrade:
         gradle_text = (
             gradle_text[:match.start()]
-            + f'{match.group(1)}11{match.group(3)}"0.9.2"'
+            + f'{match.group(1)}{max(current_code + 1, 11)}{match.group(3)}"0.9.2"'
             + gradle_text[match.end():]
         )
         gradle.write_text(gradle_text, encoding="utf-8")
 
     readme = project / "README.md"
-    if readme.is_file():
+    if needs_092_upgrade and readme.is_file():
         readme_text = readme.read_text(encoding="utf-8")
         readme_text = re.sub(
             r'Versão do projeto: \*\*0\.9\.[01]\*\*.*',
@@ -628,6 +674,9 @@ def set_project_version(project: Path) -> None:
         )
         if readme_text != readme.read_text(encoding="utf-8"):
             readme.write_text(readme_text, encoding="utf-8")
+
+    if current_version > (0, 9, 2):
+        return
 
     report = project / "RELATORIO_ACOUTIKS_0_9_2_POLIFONIA_SF2.md"
     report_content = (
@@ -644,7 +693,7 @@ def set_project_version(project: Path) -> None:
         "- Testes de compatibilidade SF2, polifonia, velocity e clipping adicionados.\n\n"
         "A build e os testes automatizados não substituem validação final no SoundFont Player do FL Studio Mobile em aparelho real.\n"
     )
-    if not report.is_file() or report.read_text(encoding="utf-8") != report_content:
+    if not report.is_file():
         report.write_text(report_content, encoding="utf-8")
 
 
@@ -674,10 +723,11 @@ def main() -> int:
     patch_sf2_writer(project)
     patch_sf2_validator(project)
     patch_sf2_tests(project)
+    patch_selector_test_order(project)
     patch_audio_tests(project)
     set_project_version(project)
     package_project(project, archive)
-    print(f"Applied Acoutiks 0.9.2 audio/SF2 patch in {project}")
+    print(f"Applied Acoutiks compatibility fixes in {project}")
     print(f"Created corrected source ZIP: {archive} ({archive.stat().st_size} bytes)")
     return 0
 
