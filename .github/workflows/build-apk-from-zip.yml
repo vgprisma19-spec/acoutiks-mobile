@@ -220,7 +220,47 @@ jobs:
           print(f"Android project root: {project_dir}")
           PY
 
-      - name: Apply Acoutiks 0.9.1 Kotlin build fix
+      - name: Detect uploaded project version
+        id: source-version
+        shell: bash
+        env:
+          PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import re
+          import sys
+          from pathlib import Path
+
+          gradle_file = Path(os.environ["PROJECT_DIR"]) / "app/build.gradle.kts"
+          if not gradle_file.is_file():
+              print(f"Android module Gradle file not found: {gradle_file}", file=sys.stderr)
+              sys.exit(1)
+
+          gradle_text = gradle_file.read_text(encoding="utf-8")
+          match = re.search(r'\\bversionName\\s*=\\s*"([^"]+)"', gradle_text)
+          if not match:
+              print("Could not detect versionName in app/build.gradle.kts.", file=sys.stderr)
+              sys.exit(1)
+
+          version_name = match.group(1)
+          version_match = re.match(r"^(\\d+)\\.(\\d+)\\.(\\d+)(?:[-+].*)?$", version_name)
+          if not version_match:
+              print(f"Unsupported Android version format: {version_name}", file=sys.stderr)
+              sys.exit(1)
+
+          version_tuple = tuple(int(part) for part in version_match.groups())
+          apply_legacy_patch = version_tuple <= (0, 9, 2)
+
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"apply_legacy_patch={'true' if apply_legacy_patch else 'false'}\\n")
+
+          action = "will be applied" if apply_legacy_patch else "skipped to preserve newer source"
+          print(f"Detected Acoutiks {version_name}; legacy 0.9.2 patch {action}.")
+          PY
+
+      - name: Apply Acoutiks 0.9.2 legacy compatibility patch
+        if: steps.source-version.outputs.apply_legacy_patch == 'true'
         shell: bash
         env:
           PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
