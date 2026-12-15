@@ -1,4 +1,4 @@
-# Acoutiks 0.9.1 patcher revision: 543de57a42ae905c28fe6b61b9676b63bc6748bd
+# Acoutiks ZIP builder - resilient dependency resolution and safe extraction
 name: Build APK from uploaded ZIP
 
 on:
@@ -21,7 +21,7 @@ jobs:
   build-apk:
     name: Extract project and build Android APK
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
 
     steps:
       - name: Checkout repository
@@ -54,17 +54,23 @@ jobs:
           if before and after and set(before) != {"0"}:
               diff = subprocess.run(
                   ["git", "diff", "--name-only", before, after, "--", "*.zip", "**/*.zip"],
-                  text=True, capture_output=True
+                  text=True,
+                  capture_output=True,
               )
               if diff.returncode == 0:
-                  changed.update(line.strip() for line in diff.stdout.splitlines() if line.strip())
+                  changed.update(
+                      line.strip() for line in diff.stdout.splitlines() if line.strip()
+                  )
 
           listed = subprocess.run(
               ["git", "ls-files", "-co", "--exclude-standard", "--", "*.zip", "**/*.zip"],
-              text=True, capture_output=True, check=True
+              text=True,
+              capture_output=True,
+              check=True,
           )
           available = sorted({
-              path.strip() for path in listed.stdout.splitlines()
+              path.strip()
+              for path in listed.stdout.splitlines()
               if path.strip().lower().endswith(".zip") and Path(path.strip()).is_file()
           })
 
@@ -74,46 +80,53 @@ jobs:
               selected = changed_available[0]
           elif len(changed_available) > 1:
               print(
-                  "More than one ZIP changed in this push. Upload one Android project ZIP per push: "
+                  "This push changed more than one ZIP. Upload one Android project ZIP "
+                  "per push so the APK can be associated with the exact source archive: "
                   + ", ".join(changed_available),
-                  file=sys.stderr
+                  file=sys.stderr,
               )
               sys.exit(1)
           elif len(available) == 1:
-              # Fallback for push events whose commits array/diff does not list changed files.
               selected = available[0]
           elif len(available) > 1:
-              # For manual runs or incomplete push metadata, select the most recently committed ZIP.
               timestamps = {}
-              for path in available:
+              for archive in available:
                   result = subprocess.run(
-                      ["git", "log", "-1", "--format=%ct", "--", path],
-                      text=True, capture_output=True
+                      ["git", "log", "-1", "--format=%ct", "--", archive],
+                      text=True,
+                      capture_output=True,
                   )
-                  timestamps[path] = int(result.stdout.strip() or "0")
+                  timestamps[archive] = int(result.stdout.strip() or "0")
               newest = max(timestamps.values())
-              latest = sorted(path for path, stamp in timestamps.items() if stamp == newest)
+              latest = sorted(
+                  archive for archive, stamp in timestamps.items() if stamp == newest
+              )
               if len(latest) != 1:
                   print(
-                      "Could not uniquely select a ZIP. Please upload one ZIP per commit. "
-                      "Available ZIP files: " + ", ".join(available),
-                      file=sys.stderr
+                      "Could not uniquely select the newest ZIP. Upload one project ZIP "
+                      "per push. Available ZIP files: " + ", ".join(available),
+                      file=sys.stderr,
                   )
                   sys.exit(1)
               selected = latest[0]
           else:
               print(
-                  "No ZIP file exists in the repository checkout. Upload the Android project ZIP "
-                  "to the repository, commit it, and try again. Checked tracked/untracked ZIP files; "
-                  f"push metadata listed {len(changed)} changed paths.",
-                  file=sys.stderr
+                  "No ZIP file was found in the repository checkout. Upload the Android "
+                  "project ZIP, commit it, and try again.",
+                  file=sys.stderr,
               )
+              sys.exit(1)
+
+          archive = Path(selected)
+          if archive.stat().st_size == 0:
+              print(f"The selected ZIP is empty: {selected}", file=sys.stderr)
               sys.exit(1)
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"zip_path={selected}\n")
 
           print(f"Selected Android project archive: {selected}")
+          print(f"Compressed archive size: {archive.stat().st_size:,} bytes")
           PY
 
       - name: Set up Java 21
@@ -155,30 +168,60 @@ jobs:
           import stat
           import sys
           import zipfile
+          import zlib
           from pathlib import Path, PurePosixPath
 
           archive = Path(sys.argv[1])
           destination = Path(sys.argv[2]).resolve()
+
+          if not archive.is_file():
+              raise SystemExit(f"Selected ZIP does not exist: {archive}")
+
+          if destination.exists():
+              shutil.rmtree(destination)
           destination.mkdir(parents=True, exist_ok=True)
 
           try:
               with zipfile.ZipFile(archive) as zf:
-                  for item in zf.infolist():
-                      normalized = item.filename.replace("\\", "/")
+                  entries = zf.infolist()
+                  if not entries:
+                      raise ValueError("The ZIP archive is empty.")
+
+                  for item in entries:
+                      original_name = item.filename
+                      if not original_name or "\x00" in original_name:
+                          raise ValueError("The ZIP contains an empty or invalid file name.")
+
+                      normalized = original_name.replace("\\", "/")
                       relative = PurePosixPath(normalized)
 
                       if relative.is_absolute() or ".." in relative.parts:
-                          raise ValueError(f"Unsafe ZIP entry: {item.filename}")
+                          raise ValueError(f"Unsafe ZIP entry (path traversal): {original_name}")
+
+                      if relative.parts and ":" in relative.parts[0]:
+                          raise ValueError(f"Unsafe ZIP entry (drive path): {original_name}")
+
+                      if not relative.parts:
+                          continue
+
+                      if item.flag_bits & 0x1:
+                          raise ValueError(
+                              f"Encrypted ZIP entries are not supported: {original_name}"
+                          )
 
                       mode = item.external_attr >> 16
                       if stat.S_ISLNK(mode):
-                          raise ValueError(f"Symbolic links are not allowed: {item.filename}")
+                          raise ValueError(
+                              f"Symbolic links are not allowed in project ZIPs: {original_name}"
+                          )
 
                       target = (destination / Path(*relative.parts)).resolve()
                       try:
                           target.relative_to(destination)
                       except ValueError:
-                          raise ValueError(f"ZIP entry escapes extraction folder: {item.filename}")
+                          raise ValueError(
+                              f"ZIP entry escapes the extraction folder: {original_name}"
+                          )
 
                       if item.is_dir():
                           target.mkdir(parents=True, exist_ok=True)
@@ -186,8 +229,20 @@ jobs:
                           target.parent.mkdir(parents=True, exist_ok=True)
                           with zf.open(item) as source, target.open("wb") as output:
                               shutil.copyfileobj(source, output)
-          except (zipfile.BadZipFile, OSError, ValueError) as exc:
-              print(f"Could not safely extract the uploaded ZIP: {exc}", file=sys.stderr)
+
+          except (
+              zipfile.BadZipFile,
+              OSError,
+              ValueError,
+              RuntimeError,
+              NotImplementedError,
+              EOFError,
+              zlib.error,
+          ) as exc:
+              print(
+                  f"Could not safely extract the uploaded ZIP: {type(exc).__name__}: {exc}",
+                  file=sys.stderr,
+              )
               sys.exit(1)
 
           wrappers = [
@@ -199,39 +254,127 @@ jobs:
 
           if len(wrappers) != 1:
               print(
-                  "The ZIP must contain exactly one Android/Gradle project with "
-                  "gradlew, gradle/wrapper/gradle-wrapper.properties, and "
-                  "gradle/wrapper/gradle-wrapper.jar. "
+                  "The ZIP must contain exactly one complete Android/Gradle project. "
+                  "Required files: gradlew, gradle/wrapper/gradle-wrapper.properties, "
+                  "and gradle/wrapper/gradle-wrapper.jar. "
                   f"Found {len(wrappers)} complete Gradle wrappers.",
-                  file=sys.stderr
+                  file=sys.stderr,
               )
               sys.exit(1)
 
           project_dir = wrappers[0].parent
-          if not any((project_dir / name).is_file() for name in (
-              "settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts"
-          )):
-              print("Gradle wrapper found, but no Gradle project settings/build file was found.", file=sys.stderr)
+          project_files = (
+              "settings.gradle",
+              "settings.gradle.kts",
+              "build.gradle",
+              "build.gradle.kts",
+          )
+          if not any((project_dir / name).is_file() for name in project_files):
+              print(
+                  "Gradle wrapper found, but no Gradle settings/build file exists beside it.",
+                  file=sys.stderr,
+              )
               sys.exit(1)
 
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as out:
               out.write(f"project_dir={project_dir}\n")
 
           print(f"Android project root: {project_dir}")
+          print(f"ZIP entries extracted: {len(entries)}")
           PY
+
+      - name: Record exact source ZIP checksum
+        id: archive-metadata
+        shell: bash
+        env:
+          ZIP_PATH: ${{ steps.select-zip.outputs.zip_path }}
+        run: |
+          set -euo pipefail
+          sha256="$(sha256sum "$ZIP_PATH" | awk '{print $1}')"
+          printf 'sha256=%s\n' "$sha256" >> "$GITHUB_OUTPUT"
+          echo "Source ZIP SHA-256: $sha256"
+
+      - name: Prepare reliable Gradle plugin resolution
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/acoutiks-gradle-plugin-repositories.init.gradle" <<'GROOVY'
+          // Keep the ZIP's Gradle files unchanged. Add the canonical Plugin Portal
+          // directly before settings are evaluated, as a fallback for plugin markers.
+          gradle.beforeSettings { settings ->
+              settings.pluginManagement.repositories {
+                  maven {
+                      name = "AcoutiksDirectGradlePluginPortal"
+                      url = uri("https://plugins.gradle.org/m2/")
+                  }
+              }
+          }
+          GROOVY
+          echo "Created Gradle init script with a direct Plugin Portal fallback."
+
+      - name: Build debug APK
+        id: build
+        shell: bash
+        env:
+          PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
+          GRADLE_INIT_SCRIPT: ${{ runner.temp }}/acoutiks-gradle-plugin-repositories.init.gradle
+        run: |
+          set -Eeuo pipefail
+          cd "$PROJECT_DIR"
+          chmod +x ./gradlew
+
+          status=1
+          for attempt in 1 2 3; do
+            args=(
+              --no-daemon
+              --console=plain
+              --stacktrace
+              --no-configuration-cache
+              -I "$GRADLE_INIT_SCRIPT"
+            )
+
+            if (( attempt > 1 )); then
+              args+=(--refresh-dependencies)
+            fi
+
+            echo "::group::assembleDebug attempt $attempt/3"
+            if ./gradlew "${args[@]}" assembleDebug; then
+              echo "::endgroup::"
+              echo "Android debug APK build succeeded on attempt $attempt."
+              exit 0
+            else
+              status=$?
+            fi
+            echo "::endgroup::"
+
+            if (( attempt < 3 )); then
+              delay=$((attempt * 10))
+              echo "::warning::Gradle build attempt $attempt failed. Retrying with refreshed dependency metadata in $delay seconds."
+              sleep "$delay"
+            fi
+          done
+
+          echo "::error::assembleDebug failed after 3 attempts. Review the first Gradle 'What went wrong' message above."
+          exit "$status"
 
       - name: Run Android unit tests
         continue-on-error: true
         shell: bash
         env:
           PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
+          GRADLE_INIT_SCRIPT: ${{ runner.temp }}/acoutiks-gradle-plugin-repositories.init.gradle
         run: |
           cd "$PROJECT_DIR"
           chmod +x ./gradlew
-          ./gradlew --no-daemon --console=plain --stacktrace testDebugUnitTest
+          ./gradlew \
+            --no-daemon \
+            --console=plain \
+            --stacktrace \
+            --no-configuration-cache \
+            -I "$GRADLE_INIT_SCRIPT" \
+            testDebugUnitTest
 
       - name: Diagnose failed unit tests
-        if: always()
+        if: always() && steps.extract.outcome == 'success'
         shell: bash
         env:
           PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
@@ -239,60 +382,51 @@ jobs:
           python3 - "$PROJECT_DIR" <<'PY'
           import sys
           from pathlib import Path
+
           project = Path(sys.argv[1])
           reports = project / "app/build/test-results/testDebugUnitTest"
+          found = False
+
           if reports.exists():
               for report in sorted(reports.glob("*.xml")):
-                  text = report.read_text(encoding="utf-8", errors="replace")
-                  if 'failures="0"' not in text or 'errors="0"' not in text:
+                  content = report.read_text(encoding="utf-8", errors="replace")
+                  if 'failures="0"' not in content or 'errors="0"' not in content:
+                      found = True
                       print(f"===== TEST REPORT: {report.name} =====")
-                      print(text[:30000])
-          for rel, start, end in [
-              ("app/src/test/java/com/example/SampleZoneSelectorTest.kt", 78, 102),
-              ("app/src/test/java/com/example/PianoAudioEnginePolyphonyTest.kt", 1, 130),
-              ("app/src/main/java/com/example/audio/PianoAudioEngine.kt", 1, 1),
-          ]:
-              file = project / rel
-              if file.is_file():
-                  lines = file.read_text(encoding="utf-8", errors="replace").splitlines()
-                  if start == end == 1:
-                      print(f"===== SOURCE PRESENT: {rel} ({len(lines)} lines) =====")
-                  else:
-                      print(f"===== SOURCE: {rel}:{start}-{end} =====")
-                      for index in range(start - 1, min(end, len(lines))):
-                          print(f"{index + 1}: {lines[index]}")
-          PY
+                      print(content[:30000])
 
-      - name: Build debug APK
-        shell: bash
-        env:
-          PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
-        run: |
-          cd "$PROJECT_DIR"
-          chmod +x ./gradlew
-          ./gradlew --no-daemon --console=plain --stacktrace assembleDebug
+          if not found:
+              print("No failed Android unit-test report was found.")
+          PY
 
       - name: Collect generated APK files
         shell: bash
         env:
           PROJECT_DIR: ${{ steps.extract.outputs.project_dir }}
+          ZIP_PATH: ${{ steps.select-zip.outputs.zip_path }}
+          ZIP_SHA256: ${{ steps.archive-metadata.outputs.sha256 }}
         run: |
-          python3 - "$PROJECT_DIR" "$GITHUB_WORKSPACE/apk-output" <<'PY'
+          python3 - "$PROJECT_DIR" "$GITHUB_WORKSPACE/apk-output" "$ZIP_PATH" "$ZIP_SHA256" <<'PY'
           import shutil
           import sys
           from pathlib import Path
 
           project = Path(sys.argv[1]).resolve()
           output = Path(sys.argv[2]).resolve()
+          source_zip = sys.argv[3]
+          source_sha256 = sys.argv[4]
           output.mkdir(parents=True, exist_ok=True)
 
-          apks = [
+          apks = sorted(
               path for path in project.rglob("*.apk")
               if "build" in path.parts and "outputs" in path.parts and "apk" in path.parts
-          ]
+          )
 
           if not apks:
-              print("Gradle completed but no APK was found under build/outputs/apk.", file=sys.stderr)
+              print(
+                  "Gradle completed but no APK was found under build/outputs/apk.",
+                  file=sys.stderr,
+              )
               sys.exit(1)
 
           for apk in apks:
@@ -302,7 +436,14 @@ jobs:
               shutil.copy2(apk, target)
               print(f"Collected: {target}")
 
+          (output / "source-archive.txt").write_text(
+              f"Source ZIP: {source_zip}\nSHA-256: {source_sha256}\n",
+              encoding="utf-8",
+          )
+
           print(f"Collected {len(apks)} APK file(s).")
+          print(f"Built from exact ZIP: {source_zip}")
+          print(f"Source ZIP SHA-256: {source_sha256}")
           PY
 
       - name: Upload APK artifact
@@ -318,11 +459,16 @@ jobs:
         shell: bash
         env:
           ARTIFACT_URL: ${{ steps.upload-apk.outputs.artifact-url }}
+          ZIP_PATH: ${{ steps.select-zip.outputs.zip_path }}
+          ZIP_SHA256: ${{ steps.archive-metadata.outputs.sha256 }}
         run: |
           {
             echo "## Acoutiks Mobile — APK gerado"
             echo
-            echo "O APK de debug foi compilado com sucesso."
+            echo "O APK de debug foi compilado a partir do ZIP selecionado no commit."
+            echo
+            echo "- **ZIP de origem:** `$ZIP_PATH`"
+            echo "- **SHA-256 do ZIP:** `$ZIP_SHA256`"
             echo
             echo "[Baixar APK (artefato do GitHub Actions)]($ARTIFACT_URL)"
             echo
